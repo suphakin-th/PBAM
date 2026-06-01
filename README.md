@@ -4,13 +4,6 @@ A personal finance tracker for Thai banking with PDF bank-statement import (OCR)
 
 ---
 
-## Objective
-
-**Problem** : Do you annoying about do a accountant or financial log every month for track all your spend??
-
-it take MTF couple hour per day right? here it is i build it for my own,
-who mtf want to use it for youself (Just personal and non-comercial) take it!!.
-
 ![DashBoard 1](data/pic/1.png)
 
 ![DashBoard 2](data/pic/2.png)
