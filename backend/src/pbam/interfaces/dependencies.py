@@ -42,6 +42,12 @@ def _build_facade(session: AsyncSession) -> PBAMFacade:
         OcrJobRepository,
         StagingTransactionRepository,
     )
+    from pbam.infrastructure.database.repositories.planner import (
+        LifePlanRepository,
+        InvestmentAssetRepository,
+        GoalRepository,
+        MarketPriceRepository,
+    )
 
     return PBAMFacade(
         user_repo=UserRepository(session),
@@ -53,6 +59,10 @@ def _build_facade(session: AsyncSession) -> PBAMFacade:
         group_repo=TransactionGroupRepository(session),
         ocr_job_repo=OcrJobRepository(session),
         staging_repo=StagingTransactionRepository(session),
+        plan_repo=LifePlanRepository(session),
+        asset_repo=InvestmentAssetRepository(session),
+        goal_repo=GoalRepository(session),
+        price_repo=MarketPriceRepository(session),
     )
 
 

@@ -1,9 +1,11 @@
 """OCR router: upload, status, staging review, commit."""
+import asyncio
+import logging
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, UploadFile, status
 
-from pbam.application.document.commands import DuplicateFileError, JobNotReadyError
+from pbam.application.document.commands import DuplicateFileError, JobNotReadyError, run_ocr_background
 from pbam.interfaces.api.v1.schemas.document import (
     CommitRequest,
     CommitResponse,
@@ -11,7 +13,9 @@ from pbam.interfaces.api.v1.schemas.document import (
     StagingRowResponse,
     StagingRowUpdate,
 )
-from pbam.interfaces.dependencies import CurrentUserId, Facade
+from pbam.interfaces.dependencies import CurrentUserId, DbSession, Facade
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/ocr", tags=["ocr"])
 
@@ -23,6 +27,7 @@ async def upload_pdf(
     file: UploadFile,
     facade: Facade,
     current_user_id: CurrentUserId,
+    session: DbSession,
     background_tasks: BackgroundTasks,
 ):
     if not file.filename or not file.filename.lower().endswith(".pdf"):
@@ -40,7 +45,23 @@ async def upload_pdf(
             detail={"message": "This file has already been imported", "existing_job_id": str(exc)},
         )
 
+    # Commit NOW so the background task can find the job in its own session
+    await session.commit()
+
+    # If job is already in review (fast-path pdftotext succeeded synchronously), return it.
+    # Otherwise, kick off OCR in background so the response returns immediately.
+    if job.status != "review":
+        background_tasks.add_task(_run_ocr_in_background, job.id, job.user_id, file_bytes)
+
     return _job_response(job)
+
+
+async def _run_ocr_in_background(job_id: UUID, user_id: UUID, file_bytes: bytes) -> None:
+    """Run OCR processing in a background task with its own DB session."""
+    try:
+        await run_ocr_background(job_id=job_id, user_id=user_id, file_bytes=file_bytes)
+    except Exception:
+        logger.exception("Background OCR failed for job %s", job_id)
 
 
 @router.get("", response_model=list[OcrJobResponse])
@@ -108,6 +129,9 @@ def _job_response(job) -> OcrJobResponse:
         file_size_bytes=job.file_size_bytes,
         status=str(job.status),
         error_message=job.error_message,
+        progress_current=job.progress_current,
+        progress_total=job.progress_total,
+        progress_message=job.progress_message,
         started_at=job.started_at,
         completed_at=job.completed_at,
         committed_at=job.committed_at,

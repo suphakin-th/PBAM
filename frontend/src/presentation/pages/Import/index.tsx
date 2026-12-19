@@ -12,6 +12,7 @@ import {
   Select,
   InputNumber,
   DatePicker,
+  Progress,
   message,
   Tooltip,
   Popconfirm,
@@ -20,8 +21,6 @@ import {
   InboxOutlined,
   CheckCircleOutlined,
   DeleteOutlined,
-  EditOutlined,
-  ExclamationCircleOutlined,
 } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import type { OcrJob, StagingRow } from '@/domain/document'
@@ -63,6 +62,7 @@ const Import: React.FC = () => {
   const [stagingRows, setStagingRows] = useState<StagingRow[]>([])
   const [selectedAccountId, setSelectedAccountId] = useState<string>('')
   const [polling, setPolling] = useState(false)
+  const [committing, setCommitting] = useState(false)
 
   useEffect(() => {
     fetchAccounts()
@@ -151,14 +151,29 @@ const Import: React.FC = () => {
       message.warning('Please select a default account')
       return
     }
+    setCommitting(true)
     try {
       const { data } = await ocrApi.commit(currentJob.id, selectedAccountId)
       message.success(`${data.committed_count} transactions imported successfully!`)
       setStep('done')
     } catch (err: any) {
       message.error(err.response?.data?.detail ?? 'Commit failed')
+    } finally {
+      setCommitting(false)
     }
   }
+
+  // Poll commit progress while committing
+  useEffect(() => {
+    if (!committing || !currentJob) return
+    const interval = setInterval(async () => {
+      try {
+        const { data } = await ocrApi.getJob(currentJob.id)
+        setCurrentJob(data)
+      } catch { /* ignore polling errors */ }
+    }, 1000)
+    return () => clearInterval(interval)
+  }, [committing, currentJob?.id])
 
   const columns: ColumnsType<StagingRow> = [
     {
@@ -299,23 +314,59 @@ const Import: React.FC = () => {
         </Dragger>
       )}
 
-      {step === 'processing' && (
-        <div style={{ textAlign: 'center', padding: 80 }}>
+      {step === 'processing' && currentJob && (
+        <div style={{ textAlign: 'center', padding: 48, maxWidth: 500, margin: '0 auto' }}>
           <Spin size="large" />
-          <br />
-          <Text style={{ marginTop: 16, display: 'block' }}>
-            Extracting transactions from PDF... this may take a moment.
+          <Title level={5} style={{ marginTop: 16 }}>Processing: {currentJob.original_name}</Title>
+          <Progress
+            percent={currentJob.progress_total > 0
+              ? Math.round((currentJob.progress_current / currentJob.progress_total) * 100)
+              : 0}
+            status="active"
+            strokeColor={{ '0%': '#1677ff', '100%': '#52c41a' }}
+          />
+          <Text type="secondary" style={{ display: 'block', marginTop: 8 }}>
+            {currentJob.progress_message || 'Starting...'}
+          </Text>
+          <Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 12 }}>
+            {currentJob.progress_current} / {currentJob.progress_total || '?'} steps
           </Text>
         </div>
       )}
 
       {step === 'review' && (
         <Space direction="vertical" size="large" style={{ width: '100%' }}>
-          <Alert
-            type="info"
-            message={`${stagingRows.filter((r) => r.review_status !== 'discarded').length} transactions extracted. Review and correct any errors before confirming.`}
-            showIcon
-          />
+          {committing && currentJob && (
+            <Alert
+              type="info"
+              showIcon
+              icon={<Spin size="small" />}
+              message={
+                <div>
+                  <Text strong>Importing transactions...</Text>
+                  <Progress
+                    percent={currentJob.progress_total > 0
+                      ? Math.round((currentJob.progress_current / currentJob.progress_total) * 100)
+                      : 0}
+                    size="small"
+                    status="active"
+                    style={{ marginTop: 4 }}
+                  />
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    {currentJob.progress_message || 'Starting...'}
+                  </Text>
+                </div>
+              }
+            />
+          )}
+
+          {!committing && (
+            <Alert
+              type="info"
+              message={`${stagingRows.filter((r) => r.review_status !== 'discarded').length} transactions extracted. Review and correct any errors before confirming.`}
+              showIcon
+            />
+          )}
 
           <Space>
             <Text>Default account for import:</Text>
@@ -324,6 +375,7 @@ const Import: React.FC = () => {
               onChange={setSelectedAccountId}
               placeholder="Select account"
               style={{ width: 200 }}
+              disabled={committing}
               options={accounts.map((a) => ({ value: a.id, label: a.name }))}
             />
           </Space>
@@ -336,6 +388,7 @@ const Import: React.FC = () => {
             pagination={false}
             rowClassName={(row) => (row.review_status === 'discarded' ? 'opacity-50' : '')}
             scroll={{ x: 700 }}
+            loading={committing}
           />
 
           <Space>
@@ -343,12 +396,15 @@ const Import: React.FC = () => {
               type="primary"
               icon={<CheckCircleOutlined />}
               onClick={handleCommit}
-              disabled={!selectedAccountId}
+              disabled={!selectedAccountId || committing}
+              loading={committing}
               size="large"
             >
-              Confirm & Import ({stagingRows.filter((r) => r.review_status !== 'discarded').length} transactions)
+              {committing
+                ? `Importing... ${currentJob?.progress_current ?? 0}/${currentJob?.progress_total ?? '?'}`
+                : `Confirm & Import (${stagingRows.filter((r) => r.review_status !== 'discarded').length} transactions)`}
             </Button>
-            <Button onClick={() => setStep('upload')}>Cancel</Button>
+            <Button onClick={() => setStep('upload')} disabled={committing}>Cancel</Button>
           </Space>
         </Space>
       )}

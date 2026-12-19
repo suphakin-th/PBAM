@@ -1,5 +1,6 @@
 """Abstract repository protocols for the Finance bounded context."""
 from datetime import date
+from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
 
@@ -51,6 +52,50 @@ class ITransactionRepository(Protocol):
     async def save(self, transaction: Transaction) -> Transaction: ...
     async def bulk_save(self, transactions: list[Transaction]) -> list[Transaction]: ...
     async def delete(self, transaction_id: UUID, user_id: UUID) -> None: ...
+    async def find_duplicate(
+        self,
+        user_id: UUID,
+        amount_thb: "Decimal",
+        transaction_date: date,
+        description: str,
+        transaction_type: str,
+    ) -> Transaction | None:
+        """Check if a transaction with same amount, date, description, and type already exists."""
+        ...
+
+    async def aggregate_expenses(
+        self,
+        user_id: UUID,
+        date_from: date,
+        date_to: date,
+    ) -> list[dict]:
+        """Aggregate expenses by category directly in SQL.
+
+        Returns list of dicts: {category_id, total_thb, count}.
+        Much faster than fetching all rows — O(index scan) vs O(n) Python loop.
+        """
+        ...
+
+    async def sum_expenses(
+        self,
+        user_id: UUID,
+        date_from: date,
+        date_to: date,
+    ) -> "Decimal":
+        """Total expense amount for the period. Single SQL aggregate."""
+        ...
+
+    async def aggregate_expenses_by_month(
+        self,
+        user_id: UUID,
+        date_from: date,
+        date_to: date,
+    ) -> list[dict]:
+        """Aggregate expenses by year-month + category.
+
+        Returns list of dicts: {year_month, category_id, total_thb, count}.
+        """
+        ...
 
 
 class ITransactionCommentRepository(Protocol):

@@ -3,6 +3,7 @@ import { Layout, Menu, Typography } from 'antd'
 import {
   BarChartOutlined,
   DashboardOutlined,
+  FundOutlined,
   SwapOutlined,
   TagsOutlined,
   UploadOutlined,
@@ -10,12 +11,13 @@ import {
 } from '@ant-design/icons'
 import { useNavigate, useLocation, Outlet } from 'react-router-dom'
 
-const { Sider, Content, Header } = Layout
+const { Sider, Content } = Layout
 const { Title } = Typography
 
 const MENU_ITEMS = [
   { key: '/', icon: <DashboardOutlined />, label: 'Dashboard' },
   { key: '/summary', icon: <BarChartOutlined />, label: 'Summary' },
+  { key: '/planner', icon: <FundOutlined />, label: 'Life Planner' },
   { key: '/transactions', icon: <SwapOutlined />, label: 'Transactions' },
   { key: '/categories', icon: <TagsOutlined />, label: 'Categories' },
   { key: '/import', icon: <UploadOutlined />, label: 'Import PDF' },

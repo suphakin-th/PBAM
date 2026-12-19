@@ -9,6 +9,9 @@ export interface OcrJob {
   file_size_bytes: number
   status: OcrJobStatus
   error_message: string | null
+  progress_current: number
+  progress_total: number
+  progress_message: string
   started_at: string | null
   completed_at: string | null
   committed_at: string | null

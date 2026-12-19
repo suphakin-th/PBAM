@@ -13,6 +13,9 @@ class OcrJobResponse(BaseModel):
     file_size_bytes: int
     status: str
     error_message: str | None
+    progress_current: int = 0
+    progress_total: int = 0
+    progress_message: str = ""
     started_at: datetime | None
     completed_at: datetime | None
     committed_at: datetime | None

@@ -32,6 +32,9 @@ class OcrJob:
     status: OcrJobStatus = OcrJobStatus.PENDING
     raw_ocr_output: dict | None = None
     error_message: str | None = None
+    progress_current: int = 0
+    progress_total: int = 0
+    progress_message: str = ""
     started_at: datetime | None = None
     completed_at: datetime | None = None
     committed_at: datetime | None = None
@@ -40,10 +43,21 @@ class OcrJob:
     def mark_processing(self) -> None:
         self.status = OcrJobStatus.PROCESSING
         self.started_at = datetime.utcnow()
+        self.progress_current = 0
+        self.progress_total = 0
+        self.progress_message = "Starting..."
+
+    def update_progress(self, current: int, total: int, message: str = "") -> None:
+        self.progress_current = current
+        self.progress_total = total
+        if message:
+            self.progress_message = message
 
     def mark_review(self, raw_ocr_output: dict) -> None:
         self.status = OcrJobStatus.REVIEW
         self.raw_ocr_output = raw_ocr_output
+        self.progress_current = self.progress_total
+        self.progress_message = "Complete"
         self.completed_at = datetime.utcnow()
 
     def mark_committed(self) -> None:

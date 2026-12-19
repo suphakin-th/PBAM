@@ -273,6 +273,110 @@ class TransactionRepository:
             await self.save(tx)
         return transactions
 
+    async def find_duplicate(
+        self,
+        user_id: UUID,
+        amount_thb: Decimal,
+        transaction_date: date,
+        description: str,
+        transaction_type: str,
+    ) -> Transaction | None:
+        """Check if a transaction with same amount, date, description, and type exists.
+
+        Matching criteria: same user + same amount + same date + same description + same type.
+        This catches re-imported PDF statements where the same transactions appear.
+        """
+        stmt = select(TransactionModel).where(
+            TransactionModel.user_id == user_id,
+            TransactionModel.amount_thb == amount_thb,
+            TransactionModel.transaction_date == transaction_date,
+            TransactionModel.description == description,
+            TransactionModel.transaction_type == transaction_type,
+            TransactionModel.deleted_at.is_(None),
+        ).limit(1)
+        row = (await self._s.execute(stmt)).scalar_one_or_none()
+        return _to_transaction(row) if row else None
+
+    async def aggregate_expenses(
+        self,
+        user_id: UUID,
+        date_from: date,
+        date_to: date,
+    ) -> list[dict]:
+        """GROUP BY category_id — returns [{category_id, total_thb, count}]."""
+        stmt = (
+            select(
+                TransactionModel.category_id,
+                sqlfunc.sum(TransactionModel.amount_thb).label("total_thb"),
+                sqlfunc.count().label("count"),
+            )
+            .where(
+                TransactionModel.user_id == user_id,
+                TransactionModel.transaction_type == "expense",
+                TransactionModel.deleted_at.is_(None),
+                TransactionModel.transaction_date >= date_from,
+                TransactionModel.transaction_date <= date_to,
+            )
+            .group_by(TransactionModel.category_id)
+            .order_by(sqlfunc.sum(TransactionModel.amount_thb).desc())
+        )
+        rows = (await self._s.execute(stmt)).all()
+        return [
+            {"category_id": r.category_id, "total_thb": r.total_thb, "count": r.count}
+            for r in rows
+        ]
+
+    async def sum_expenses(
+        self,
+        user_id: UUID,
+        date_from: date,
+        date_to: date,
+    ) -> Decimal:
+        """Single SUM aggregate — no rows fetched."""
+        stmt = (
+            select(sqlfunc.coalesce(sqlfunc.sum(TransactionModel.amount_thb), 0))
+            .where(
+                TransactionModel.user_id == user_id,
+                TransactionModel.transaction_type == "expense",
+                TransactionModel.deleted_at.is_(None),
+                TransactionModel.transaction_date >= date_from,
+                TransactionModel.transaction_date <= date_to,
+            )
+        )
+        result = await self._s.execute(stmt)
+        return Decimal(str(result.scalar_one()))
+
+    async def aggregate_expenses_by_month(
+        self,
+        user_id: UUID,
+        date_from: date,
+        date_to: date,
+    ) -> list[dict]:
+        """GROUP BY year-month + category_id."""
+        year_month = sqlfunc.to_char(TransactionModel.transaction_date, 'YYYY-MM').label("year_month")
+        stmt = (
+            select(
+                year_month,
+                TransactionModel.category_id,
+                sqlfunc.sum(TransactionModel.amount_thb).label("total_thb"),
+                sqlfunc.count().label("count"),
+            )
+            .where(
+                TransactionModel.user_id == user_id,
+                TransactionModel.transaction_type == "expense",
+                TransactionModel.deleted_at.is_(None),
+                TransactionModel.transaction_date >= date_from,
+                TransactionModel.transaction_date <= date_to,
+            )
+            .group_by(year_month, TransactionModel.category_id)
+            .order_by(year_month.desc(), sqlfunc.sum(TransactionModel.amount_thb).desc())
+        )
+        rows = (await self._s.execute(stmt)).all()
+        return [
+            {"year_month": r.year_month, "category_id": r.category_id, "total_thb": r.total_thb, "count": r.count}
+            for r in rows
+        ]
+
     async def delete(self, transaction_id: UUID, user_id: UUID) -> None:
         model = await self._s.get(TransactionModel, transaction_id)
         if model and model.user_id == user_id:

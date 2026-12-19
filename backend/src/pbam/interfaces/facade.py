@@ -16,6 +16,9 @@ from pbam.application.finance import commands as fin_commands
 from pbam.application.finance import queries as fin_queries
 from pbam.application.identity import commands as id_commands
 from pbam.application.identity import queries as id_queries
+from pbam.application.planner import commands as plan_commands
+from pbam.application.planner import queries as plan_queries
+from pbam.application.planner import market_service
 from pbam.domain.document.entities import OcrJob, StagingTransaction
 from pbam.domain.finance.entities import (
     Account,
@@ -25,10 +28,12 @@ from pbam.domain.finance.entities import (
     TransactionGroup,
 )
 from pbam.domain.identity.entities import User
+from pbam.domain.planner.entities import Goal, InvestmentAsset, LifePlan, MarketPrice
 
 if TYPE_CHECKING:
     from pbam.application.finance.queries import FlowTree, Summary
     from pbam.application.identity.commands import LoginResult, RegisterResult
+    from pbam.application.planner.queries import PlanDetail, SpendingAnalysis
 
 
 class PBAMFacade:
@@ -45,6 +50,10 @@ class PBAMFacade:
         group_repo,
         ocr_job_repo,
         staging_repo,
+        plan_repo=None,
+        asset_repo=None,
+        goal_repo=None,
+        price_repo=None,
     ) -> None:
         self._user_repo = user_repo
         self._session_repo = session_repo
@@ -55,6 +64,10 @@ class PBAMFacade:
         self._group_repo = group_repo
         self._ocr_job_repo = ocr_job_repo
         self._staging_repo = staging_repo
+        self._plan_repo = plan_repo
+        self._asset_repo = asset_repo
+        self._goal_repo = goal_repo
+        self._price_repo = price_repo
 
     # ── Identity ──────────────────────────────────────────────────────────────
 
@@ -228,3 +241,73 @@ class PBAMFacade:
             job_repo=self._ocr_job_repo, staging_repo=self._staging_repo,
             transaction_repo=self._transaction_repo,
         )
+
+    # ── Life Planner ───────────────────────────────────────────────────────────
+
+    async def list_life_plans(self, user_id: UUID) -> list[LifePlan]:
+        return await self._plan_repo.list_by_user(user_id)
+
+    async def create_life_plan(self, user_id: UUID, **kwargs) -> LifePlan:
+        return await plan_commands.create_life_plan(user_id=user_id, repo=self._plan_repo, **kwargs)
+
+    async def update_life_plan(self, plan_id: UUID, user_id: UUID, **kwargs) -> LifePlan:
+        return await plan_commands.update_life_plan(plan_id=plan_id, user_id=user_id, repo=self._plan_repo, **kwargs)
+
+    async def delete_life_plan(self, plan_id: UUID, user_id: UUID) -> None:
+        await plan_commands.delete_life_plan(plan_id=plan_id, user_id=user_id, repo=self._plan_repo)
+
+    async def get_plan_detail(self, plan_id: UUID, user_id: UUID) -> "PlanDetail | None":
+        return await plan_queries.get_plan_with_details(
+            plan_id=plan_id, user_id=user_id,
+            plan_repo=self._plan_repo, asset_repo=self._asset_repo,
+            goal_repo=self._goal_repo,
+        )
+
+    # ── Investment Assets ──────────────────────────────────────────────────────
+
+    async def create_investment_asset(self, user_id: UUID, plan_id: UUID, **kwargs) -> InvestmentAsset:
+        return await plan_commands.create_investment_asset(user_id=user_id, plan_id=plan_id, repo=self._asset_repo, **kwargs)
+
+    async def update_investment_asset(self, asset_id: UUID, user_id: UUID, **kwargs) -> InvestmentAsset:
+        return await plan_commands.update_investment_asset(asset_id=asset_id, user_id=user_id, repo=self._asset_repo, **kwargs)
+
+    async def delete_investment_asset(self, asset_id: UUID, user_id: UUID) -> None:
+        await plan_commands.delete_investment_asset(asset_id=asset_id, user_id=user_id, repo=self._asset_repo)
+
+    # ── Goals ──────────────────────────────────────────────────────────────────
+
+    async def create_goal(self, user_id: UUID, plan_id: UUID, **kwargs) -> Goal:
+        return await plan_commands.create_goal(user_id=user_id, plan_id=plan_id, repo=self._goal_repo, **kwargs)
+
+    async def update_goal(self, goal_id: UUID, user_id: UUID, **kwargs) -> Goal:
+        return await plan_commands.update_goal(goal_id=goal_id, user_id=user_id, repo=self._goal_repo, **kwargs)
+
+    async def delete_goal(self, goal_id: UUID, user_id: UUID) -> None:
+        await plan_commands.delete_goal(goal_id=goal_id, user_id=user_id, repo=self._goal_repo)
+
+    # ── Spending Analysis ──────────────────────────────────────────────────────
+
+    async def get_spending_analysis(
+        self, user_id: UUID, plan_id: UUID, lookback_months: int = 3,
+    ) -> "SpendingAnalysis | None":
+        return await plan_queries.get_spending_analysis(
+            user_id=user_id, plan_id=plan_id, lookback_months=lookback_months,
+            plan_repo=self._plan_repo, asset_repo=self._asset_repo,
+            goal_repo=self._goal_repo,
+            transaction_repo=self._transaction_repo,
+            category_repo=self._category_repo,
+        )
+
+    # ── Market Prices ──────────────────────────────────────────────────────────
+
+    async def fetch_market_prices(
+        self, symbols: list[str], exchange: str, provider: str, api_key: str,
+    ) -> list[MarketPrice]:
+        return await market_service.fetch_market_prices_batch(
+            symbols=symbols, exchange=exchange,
+            provider=provider, api_key=api_key,
+            price_repo=self._price_repo,
+        )
+
+    async def get_cached_price(self, symbol: str, exchange: str) -> MarketPrice | None:
+        return await self._price_repo.get_latest(symbol, exchange)

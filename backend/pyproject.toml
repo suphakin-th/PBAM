@@ -19,12 +19,15 @@ dependencies = [
     "pydantic-settings>=2.7.0",
     # OCR
     "easyocr>=1.7.2",
+    "pytesseract>=0.3.10",
     "pdf2image>=1.17.0",
     "pillow>=11.0.0",
     # File handling
     "python-multipart>=0.0.20",
     # Utilities
     "httpx>=0.28.0",
+    # Market data
+    "yfinance>=0.2.40",
 ]
 
 [project.optional-dependencies]

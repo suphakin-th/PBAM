@@ -1,4 +1,4 @@
-"""OCR processor: PDF → images → EasyOCR → structured data."""
+"""OCR processor: PDF → images → Tesseract/EasyOCR → structured data."""
 from __future__ import annotations
 
 import hashlib
@@ -16,6 +16,12 @@ try:
     _EASYOCR_AVAILABLE = True
 except ImportError:
     _EASYOCR_AVAILABLE = False
+
+try:
+    import pytesseract as _pytesseract  # noqa: F401
+    _TESSERACT_AVAILABLE = True
+except ImportError:
+    _TESSERACT_AVAILABLE = False
 
 try:
     from pdf2image import convert_from_bytes as _convert_from_bytes  # noqa: F401
@@ -295,6 +301,8 @@ def _extract_text_via_pdftotext(pdf_bytes: bytes) -> list[str] | None:
     import subprocess
     import tempfile
 
+    import logging
+    _log = logging.getLogger(__name__)
     try:
         with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
             f.write(pdf_bytes)
@@ -305,9 +313,16 @@ def _extract_text_via_pdftotext(pdf_bytes: bytes) -> list[str] | None:
         )
         os.unlink(tmp_path)
         if result.returncode == 0:
-            return result.stdout.splitlines()
+            lines = result.stdout.splitlines()
+            _log.info("pdftotext OK: %d lines extracted", len(lines))
+            return lines
+        _log.warning("pdftotext returned code %d: %s", result.returncode, result.stderr[:200])
         return None
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except FileNotFoundError:
+        _log.warning("pdftotext not found on this system — install poppler-utils")
+        return None
+    except subprocess.TimeoutExpired:
+        _log.warning("pdftotext timed out after 30s")
         return None
 
 
@@ -521,6 +536,23 @@ _SCB_CHANNEL_TO_METHOD = {
 }
 
 
+def _normalize_ocr_line(line: str) -> str:
+    """Clean up OCR artifacts (Tesseract pipe separators, misread X1/X2 codes)."""
+    # Remove pipe/bracket column separators added by Tesseract
+    line = line.replace("|", " ").replace("]", " ")
+    # Remove stray parentheses around amounts: "3,000.00)" → "3,000.00"
+    line = re.sub(r"(\d)\)", r"\1", line)
+    # Fix common OCR misreads of X1/X2 codes
+    # >%2, %2, >x2 → X2 ;  >%1, %1, >x1 → X1
+    line = re.sub(r">?[%x]2\b", "X2", line)
+    line = re.sub(r">?[%x]1\b", "X1", line)
+    # Lowercase x1/x2 → uppercase
+    line = re.sub(r"\bx([12])\b", r"X\1", line)
+    # Collapse multiple spaces
+    line = re.sub(r"  +", "  ", line)
+    return line
+
+
 def _parse_scb_tran_lines(lines: list[str]) -> list[ExtractedRow]:
     """Parse SCB savings/current account statement.
 
@@ -534,7 +566,7 @@ def _parse_scb_tran_lines(lines: list[str]) -> list[ExtractedRow]:
     _amounts_re = re.compile(r"[\d,]+\.\d{2}")
 
     for line in lines:
-        line = line.strip()
+        line = _normalize_ocr_line(line.strip())
         if not line:
             continue
         m = _SCB_TRAN_PATTERN.match(line)
@@ -917,14 +949,28 @@ def _parse_bay_lines(lines: list[str]) -> list[ExtractedRow]:
     return rows
 
 
-def process_pdf(pdf_bytes: bytes) -> OcrResult:
+def process_pdf(
+    pdf_bytes: bytes,
+    on_progress: "Callable[[int, int, str], None] | None" = None,
+) -> OcrResult:
     """Full pipeline: PDF bytes → OcrResult with extracted rows.
+
+    Args:
+        pdf_bytes: Raw PDF file content.
+        on_progress: Optional callback(current, total, message) for progress updates.
 
     Strategy:
     1. pdftotext (fast, accurate for machine-generated PDFs) — tries all known
        Thai bank statement formats in order until one produces rows.
     2. EasyOCR fallback — for scanned/image PDFs
     """
+    import logging
+    _log = logging.getLogger(__name__)
+
+    def _progress(current: int, total: int, msg: str) -> None:
+        if on_progress:
+            on_progress(current, total, msg)
+
     # Strategy 1: pdftotext — try all parsers in order (first with rows wins)
     _PARSERS = [
         ("krusri",   _parse_krusri_lines),       # Krungsri T1 credit card (General Card Services)
@@ -933,43 +979,89 @@ def process_pdf(pdf_bytes: bytes) -> OcrResult:
         ("scb_tran", _parse_scb_tran_lines),     # SCB savings/current account (X1/X2 channel)
         ("kbank",    _parse_kbank_lines),         # KBANK savings/current account (Thai desc)
     ]
+    _progress(1, 3, "Extracting text from PDF...")
     text_lines = _extract_text_via_pdftotext(pdf_bytes)
     if text_lines:
+        _log.info("pdftotext extracted %d lines, trying parsers...", len(text_lines))
         for fmt, parser in _PARSERS:
             rows = parser(text_lines)
+            _log.info("  parser %s: %d rows", fmt, len(rows))
             if rows:
+                _progress(3, 3, "Complete")
                 return OcrResult(
                     raw_output={"source": "pdftotext", "format": fmt, "lines": len(text_lines)},
                     rows=rows,
                     page_count=1,
                 )
+        _log.info("pdftotext found text but no parser matched — falling back to EasyOCR")
+    else:
+        _log.warning("pdftotext returned no text — falling back to EasyOCR")
 
-    # Strategy 2: EasyOCR fallback (scanned/image PDFs)
-    if not _EASYOCR_AVAILABLE or not _PDF2IMAGE_AVAILABLE:
-        # Return empty result — no text extracted, OCR unavailable
+    # Strategy 2: Tesseract OCR (fast, layout-preserving, Thai+English)
+    if not _PDF2IMAGE_AVAILABLE:
         return OcrResult(
-            raw_output={"source": "none", "reason": "scanned PDF and EasyOCR not installed"},
+            raw_output={"source": "none", "reason": "pdf2image not installed"},
             rows=[],
             page_count=0,
         )
+    _progress(1, 3, "Converting PDF pages to images...")
     try:
         images = pdf_to_images(pdf_bytes)
     except Exception:
-        # PDF is corrupt, encrypted, or has a non-standard structure that
-        # pdf2image/poppler cannot parse — return empty result instead of crashing.
         return OcrResult(
             raw_output={"source": "none", "reason": "pdf2image could not parse this PDF"},
             rows=[],
             page_count=0,
         )
+
+    total_pages = len(images)
+
+    # ── Strategy 2a: Tesseract with layout preservation ──────────────────────
+    if _TESSERACT_AVAILABLE:
+        _log.info("Using Tesseract OCR for %d pages", total_pages)
+        all_lines: list[str] = []
+        for page_idx, image in enumerate(images):
+            _progress(page_idx + 1, total_pages + 1, f"Tesseract OCR page {page_idx + 1}/{total_pages}...")
+            _log.info("Tesseract processing page %d/%d", page_idx + 1, total_pages)
+            # --psm 6 = assume uniform block of text; --oem 3 = default LSTM
+            page_text = _pytesseract.image_to_string(
+                image, lang="tha+eng", config="--psm 6 --oem 3"
+            )
+            all_lines.extend(page_text.splitlines())
+
+        _log.info("Tesseract extracted %d lines, trying parsers...", len(all_lines))
+        for fmt, parser in _PARSERS:
+            rows = parser(all_lines)
+            _log.info("  parser %s: %d rows", fmt, len(rows))
+            if rows:
+                _progress(total_pages + 1, total_pages + 1, "Complete")
+                return OcrResult(
+                    raw_output={"source": "tesseract", "format": fmt, "lines": len(all_lines)},
+                    rows=rows,
+                    page_count=total_pages,
+                )
+        _log.info("Tesseract text extracted but no parser matched — falling back to EasyOCR")
+
+    # ── Strategy 2b: EasyOCR fallback (last resort) ──────────────────────────
+    if not _EASYOCR_AVAILABLE:
+        return OcrResult(
+            raw_output={"source": "none", "reason": "Tesseract found no matches and EasyOCR not installed"},
+            rows=[],
+            page_count=0,
+        )
+    _log.info("Using EasyOCR for %d pages (slow)", total_pages)
     all_detections: list[dict] = []
     rows = []
     sort_order = 0
 
     for page_idx, image in enumerate(images):
+        _progress(page_idx + 1, total_pages + 1, f"EasyOCR page {page_idx + 1}/{total_pages} (slow)...")
+        _log.info("EasyOCR processing page %d/%d", page_idx + 1, total_pages)
         detections = ocr_image(image)
         for bbox, text, conf in detections:
-            all_detections.append({"page": page_idx, "bbox": bbox, "text": text, "confidence": conf})
+            safe_bbox = [[int(c) for c in point] for point in bbox] if bbox else bbox
+            safe_conf = float(conf)
+            all_detections.append({"page": page_idx, "bbox": safe_bbox, "text": text, "confidence": safe_conf})
             amount, amount_conf = _parse_amount(text)
             if amount is None:
                 continue
@@ -984,18 +1076,19 @@ def process_pdf(pdf_bytes: bytes) -> OcrResult:
                 transaction_type=tx_type,
                 payment_method=payment_method,
                 confidence={
-                    "amount": amount_conf * conf,
-                    "date": date_conf * conf if parsed_date else 0.0,
-                    "transaction_type": type_conf,
-                    "description": conf,
+                    "amount": float(amount_conf * conf),
+                    "date": float(date_conf * conf) if parsed_date else 0.0,
+                    "transaction_type": float(type_conf),
+                    "description": float(conf),
                     "payment_method": 0.7 if payment_method else 0.0,
                 },
                 sort_order=sort_order,
             ))
             sort_order += 1
 
+    _progress(total_pages + 1, total_pages + 1, "Complete")
     return OcrResult(
         raw_output={"source": "easyocr", "detections": all_detections},
         rows=rows,
-        page_count=len(images),
+        page_count=total_pages,
     )

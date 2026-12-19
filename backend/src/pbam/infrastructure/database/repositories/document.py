@@ -41,6 +41,9 @@ class OcrJobRepository:
             existing.status = str(job.status)
             existing.raw_ocr_output = job.raw_ocr_output
             existing.error_message = job.error_message
+            existing.progress_current = job.progress_current
+            existing.progress_total = job.progress_total
+            existing.progress_message = job.progress_message
             existing.started_at = job.started_at
             existing.completed_at = job.completed_at
             existing.committed_at = job.committed_at
@@ -157,6 +160,9 @@ def _to_job(m: OcrJobModel) -> OcrJob:
         status=OcrJobStatus(m.status),
         raw_ocr_output=m.raw_ocr_output,
         error_message=m.error_message,
+        progress_current=m.progress_current,
+        progress_total=m.progress_total,
+        progress_message=m.progress_message,
         started_at=m.started_at,
         completed_at=m.completed_at,
         committed_at=m.committed_at,

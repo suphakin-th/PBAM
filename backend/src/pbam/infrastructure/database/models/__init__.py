@@ -8,6 +8,12 @@ from .finance import (
     TransactionGroupMemberModel,
 )
 from .document import OcrJobModel, StagingTransactionModel, AuditLogModel
+from .planner import (
+    LifePlanModel,
+    InvestmentAssetModel,
+    GoalModel,
+    MarketPriceModel,
+)
 
 __all__ = [
     "UserModel",
@@ -21,4 +27,8 @@ __all__ = [
     "OcrJobModel",
     "StagingTransactionModel",
     "AuditLogModel",
+    "LifePlanModel",
+    "InvestmentAssetModel",
+    "GoalModel",
+    "MarketPriceModel",
 ]
